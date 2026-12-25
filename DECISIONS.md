@@ -104,11 +104,17 @@ Named exactly, not left for a reviewer to discover:
   `requires-python = ">=3.10"`'s actual floor remains unverified until
   CI runs it on GitHub's hosted runners.
 
-- **Operating system.** Only run on **Linux** (this sandbox's kernel,
-  x86_64). **Never run on macOS or Windows.** Path handling in
-  particular (`Path(fname).read_text()`, forward-slash filenames in
-  Bandit's own JSON) is untested on Windows and likely needs work
-  there.
+- **Operating system.** Run on **Linux** (this sandbox's kernel,
+  x86_64) throughout development. **Now also verified on Windows**:
+  installed editable (`pip install -e .`) into a `.venv` on `win32`,
+  Python 3.12.10, and the full suite passed — `26 passed in 34.78s`,
+  including the `cli.py`/`resolver.py` tests that exercise real
+  Windows-style paths (`fixtures\same_line_two_nodes.py` with
+  backslashes, as Bandit itself reported them in its JSON output on
+  that machine). This closes the path-handling concern below for the
+  common case; a 1:1 Linux-vs-Windows regression diff hasn't been run,
+  so edge cases (UNC paths, drive letters, very long paths) remain
+  unverified. **Never run on macOS.**
 
 - **No large real-world codebase yet.** Testing includes 6 hand-written
   fixture files (none over 20 lines) plus a self-scan of this project's
@@ -122,9 +128,14 @@ Named exactly, not left for a reviewer to discover:
   Not yet run on GitHub's actual runners (pending push) — only
   constructed and reasoned about locally.
 
-- **No packaging/distribution test.** Only ever installed via
-  `pip install -e .` in place. Never built a wheel or sdist, never
-  installed from a built artifact into a clean environment.
+- **Packaging/distribution: now live.** Built both a wheel and an
+  sdist (`python -m build`), `twine check` passed on both, and the
+  package is published to PyPI as
+  [`nosec-audit 0.1.0`](https://pypi.org/project/nosec-audit/0.1.0/) —
+  installable via `pip install nosec-audit`. **Still not verified:**
+  a fresh install from the published PyPI artifact (as opposed to
+  `pip install -e .`) on a clean machine with no prior editable
+  install, and installing from PyPI on macOS.
 
 - **No credentials or external services are needed for this project**
   at all — worth stating explicitly rather than leaving it ambiguous,

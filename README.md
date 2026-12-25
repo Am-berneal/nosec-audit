@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="nosec-audit" width="640">
+  <img src="https://raw.githubusercontent.com/Am-berneal/nosec-audit/main/assets/logo.png" alt="nosec-audit" width="640">
 </p>
 
 <p align="center">
@@ -153,12 +153,12 @@ findings, even though a bare nosec is sitting right there.
 > a minute.
 
 <p align="center">
-  <img src="assets/screenshot-audit.png" alt="PowerShell window running nosec-audit on same_line_two_nodes.py, showing two ambiguous nosec advisories and exit code 2" width="800">
+  <img src="https://raw.githubusercontent.com/Am-berneal/nosec-audit/main/assets/screenshot-audit.png" alt="PowerShell window running nosec-audit on same_line_two_nodes.py, showing two ambiguous nosec advisories and exit code 2" width="800">
   <br><sub>Running <code>nosec-audit</code> on an adversarial fixture — see <a href="#-quick-example">Quick example</a> above.</sub>
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-tests.png" alt="PowerShell window running pytest, showing 26 passed" width="800">
+  <img src="https://raw.githubusercontent.com/Am-berneal/nosec-audit/main/assets/screenshot-tests.png" alt="PowerShell window running pytest, showing 26 passed" width="800">
   <br><sub>The full test suite — <code>pytest tests/ -v</code>.</sub>
 </p>
 
@@ -188,7 +188,7 @@ findings, even though a bare nosec is sitting right there.
 ## ⚙️ How it works
 
 <p align="center">
-  <img src="assets/how-it-works.png" alt="nosec-audit architecture: target path → bandit -f json → cli.py orchestration → resolver.py analysis → text/json/sarif output" width="800">
+  <img src="https://raw.githubusercontent.com/Am-berneal/nosec-audit/main/assets/how-it-works.png" alt="nosec-audit architecture: target path → bandit -f json → cli.py orchestration → resolver.py analysis → text/json/sarif output" width="800">
 </p>
 
 Reading the diagram top to bottom — the order each finding actually
@@ -234,7 +234,13 @@ nosec-audit/
 
 ## 📦 Installation
 
-**From source (recommended until this is published to PyPI):**
+**From PyPI** (recommended):
+
+```bash
+pip install nosec-audit
+```
+
+**From source** (for development, or to track `main` ahead of a release):
 
 ```bash
 git clone https://github.com/Am-berneal/nosec-audit.git
@@ -248,13 +254,7 @@ pip install -e .
 pip install git+https://github.com/Am-berneal/nosec-audit.git
 ```
 
-**From PyPI** (once published — not yet available):
-
-```bash
-pip install nosec-audit
-```
-
-Either way, this installs the `nosec-audit` command on your `PATH`.
+Any of these installs the `nosec-audit` command on your `PATH`.
 
 ## 🚀 Usage
 
@@ -340,11 +340,12 @@ self-scan job.
 
 | Dimension | Verified | Not yet verified |
 |---|---|---|
-| Python | ✅ 3.11, 3.12, 3.13 | ⚠️ 3.10 (covered by CI once pushed; not installed in the dev sandbox) |
+| Python | ✅ 3.11, 3.12 (3.12.10, Windows), 3.13 | ⚠️ 3.10 (covered by CI once pushed; not installed in the dev sandbox) |
 | Bandit | ✅ 1.7.5 (floor), 1.9.4 (latest stable), 1.9.5-dev | ⚠️ ~18 releases strictly between 1.7.5 and 1.9.4 |
-| OS | ✅ Linux | ⚠️ macOS, Windows |
+| OS | ✅ Linux, ✅ Windows (`win32`, editable install via `pip install -e .`, 26/26 passing) | ⚠️ macOS |
+| Packaging | ✅ Published to PyPI (`pip install nosec-audit`), `twine check` passes on both wheel and sdist | ⚠️ Not yet installed fresh from PyPI on Windows/macOS |
 | Real-world code | ✅ Self-scan (own `nosec_audit/` source) | ⚠️ No large third-party codebase yet |
-| Test count | ✅ 26/26 passing, end-to-end against the real `bandit` binary | — |
+| Test count | ✅ 26/26 passing, end-to-end against the real `bandit` binary, on both Linux and Windows | — |
 
 Full detail, including a verification attempt that gave a **false
 positive** and how it was caught, is in

@@ -7,6 +7,15 @@ guarantees (pre-1.0).
 
 ## [0.1.0] — 2026-12-25
 
+### Released
+
+- Published to PyPI: [`nosec-audit 0.1.0`](https://pypi.org/project/nosec-audit/0.1.0/),
+  installable via `pip install nosec-audit`. Verified with `twine check`
+  on both the wheel and sdist before upload.
+- Verified on Windows (`win32`, Python 3.12.10): editable install via
+  `pip install -e .`, full suite `26 passed in 34.78s` — the first
+  confirmation outside the Linux sandbox this project was built in.
+
 ### Added
 
 - Core resolver: `ineffective_nosec` and `ambiguous_nosec` advisories

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/security-shield.png" alt="Security" width="140">
+  <img src="https://raw.githubusercontent.com/Am-berneal/nosec-audit/main/assets/security-shield.png" alt="Security" width="140">
 </p>
 
 <h1 align="center">Security Policy</h1>
