@@ -20,6 +20,7 @@
 - [🔍 What this project found](#-what-this-project-found)
 - [🛡️ What nosec-audit does about it](#️-what-nosec-audit-does-about-it)
 - [📺 Quick example](#-quick-example)
+  - [🖼️ Screenshots](#️-screenshots)
 - [✨ What makes it different](#-what-makes-it-different)
 - [⚙️ How it works](#️-how-it-works)
 - [🗂️ Project structure](#️-project-structure)
@@ -141,6 +142,25 @@ Bandit alone reports the same two findings, but says nothing about the
 nosec at all — the ambiguity above is entirely `nosec-audit`'s signal, and
 it's exactly why `--apply-fix` refuses to touch either of these two
 findings, even though a bare nosec is sitting right there.
+
+### 🖼️ Screenshots
+
+> Rendered terminal illustrations built from the exact command and
+> output shown above and verified in CI — not a live screen capture, since
+> typing into a real terminal window isn't something this assistant's
+> computer-use tools are permitted to drive. If you'd rather see a
+> genuine capture, running the two commands below yourself takes under
+> a minute.
+
+<p align="center">
+  <img src="assets/screenshot-audit.png" alt="PowerShell window running nosec-audit on same_line_two_nodes.py, showing two ambiguous nosec advisories and exit code 2" width="800">
+  <br><sub>Running <code>nosec-audit</code> on an adversarial fixture — see <a href="#-quick-example">Quick example</a> above.</sub>
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-tests.png" alt="PowerShell window running pytest, showing 26 passed" width="800">
+  <br><sub>The full test suite — <code>pytest tests/ -v</code>.</sub>
+</p>
 
 ## ✨ What makes it different
 
