@@ -12,6 +12,7 @@ and usage, [`CHANGELOG.md`](./CHANGELOG.md) for release history, and
 [Environment & version assumptions](#-environment-and-version-assumptions) ·
 [Differentiating features](#-differentiating-features-added-this-pass) ·
 [Fixed since last pass](#-fixed-since-the-last-pass) ·
+[Resolved since the last pass](#-resolved-since-the-last-pass) ·
 [Not verified yet](#-not-verified-yet)
 
 ## 📋 At a glance: bugs found and fixed
@@ -21,6 +22,9 @@ and usage, [`CHANGELOG.md`](./CHANGELOG.md) for release history, and
 | 1 | `find_node_at_line` matched on line number alone — `ast.walk()` could return *any* node type sharing that line, not even necessarily the right `Call` | 🔴 High — silent misclassification | Adversarial construction: `y = (f(1), g(2,))`, confirmed `ast.Name` returned instead of either `Call` | Match on `(lineno, col_offset)`, prefer `Call`/`Import`/`ImportFrom` | [`test_find_node_at_line_disambiguates_same_line_siblings`](./tests/test_resolver.py) | ✅ Fixed |
 | 2 | Blast-radius conflict check excluded a sibling finding whenever its line fell inside the current finding's own range — broke for two findings on the *same* line | 🔴 High — would silently co-suppress two independent findings under `--apply-fix` | Adversarial fixture [`same_line_two_nodes.py`](./fixtures/same_line_two_nodes.py) | Dropped the incorrect "exclude lines in my own range" filter | [`test_same_line_siblings_are_not_swept_into_each_other`](./tests/test_resolver.py), [`test_cli_does_not_merge_same_line_siblings`](./tests/test_cli.py) | ✅ Fixed |
 | 3 | A "Bandit 1.7.5" verification run was a false positive — `subprocess.run(["bandit",...])` resolved via `PATH` to the *system* Bandit, not the pinned venv's | 🟡 Medium — invalid verification, not a product bug | Checked `bandit --version` inside the exact subprocess environment the test used | Re-ran with `PATH` correctly pinned to the venv | Manual verification, documented below | ✅ Fixed |
+| 4 | `run_bandit_json` crashed (`JSONDecodeError`) on any sufficiently slow recursive scan — Bandit 1.9.x prints a progress bar onto stdout ahead of the JSON | 🔴 High — tool unusable on larger codebases | Running against Bandit's own 93-file `examples/` corpus | Pass `-q`/`--quiet` to the `bandit` subprocess | [`test_run_bandit_json_passes_quiet_flag`](./tests/test_cli.py) | ✅ Fixed |
+| 5 | Bandit scan errors (unparseable files) were silently dropped; an unreadable source file would crash the whole run | 🟡 Medium — silent gap in coverage, or a hard crash | Same `examples/` corpus run (3 deliberately-invalid fixtures) | Surface `report["errors"]` as warnings; guard `_read_source` against `OSError`/`UnicodeDecodeError` | [`test_cli_surfaces_bandit_scan_errors_without_crashing`](./tests/test_cli.py), [`test_audit_results_handles_unreadable_source_without_crashing`](./tests/test_cli.py) | ✅ Fixed |
+| 6 | `analyze`/`is_suppressed` re-parsed a file's full AST from scratch for every single finding in it — no caching despite `cli.py` already caching source text | 🟢 Low (performance, not correctness) — 25.3s → 10.5s on a real 638-finding run | Timing a real run against `saltstack/salt`'s core package | `lru_cache` around `ast.parse` + `_attach_parents`, keyed on source text | Existing suite unaffected (34/34 passing); timed before/after, documented below | ✅ Fixed |
 
 ## 🧭 What this is
 
@@ -150,11 +154,13 @@ Named exactly, not left for a reviewer to discover:
   — none of these have been tried in combination with `nosec-audit`.
   It's not obvious they compose sensibly.
 
-- **Performance at scale.** No timing numbers taken on anything
-  larger than the self-scan of this project's own source (~20 files).
-  `analyze`/`is_suppressed` re-parses the whole file's AST per finding
-  with no caching; whether that's noticeable at 10,000 findings is
-  unmeasured.
+- **Performance at scale.** ~~No timing numbers taken on anything
+  larger than the self-scan of this project's own source (~20 files).~~
+  **Update:** now measured against a real 638-finding run — see
+  "✅ Resolved since the last pass" below for the actual before/after
+  numbers (25.3s → 10.5s) and the caching fix. Still not measured at
+  the 10,000-finding scale this paragraph originally speculated
+  about — 638 is real evidence, not a worst case.
 
 ## ✨ Differentiating features added this pass
 
@@ -196,6 +202,23 @@ are what make it worth adopting over "just read the Bandit output by eye":
   ran the real installed `nosec-audit` binary end to end (not
   `python -m`), confirming `pip install nosec-audit` → `nosec-audit` is
   consistent, not just correct in source.
+- **Published to PyPI**: [`nosec-audit`](https://pypi.org/project/nosec-audit/)
+  is `pip install`-able for real, not just from a clone or a GitHub
+  URL. Built both a wheel and an sdist, `twine check` passed on both
+  before upload.
+- **Config file support (`[tool.nosec-audit]` in `pyproject.toml`)** —
+  [`load_config`](./nosec_audit/cli.py). Two keys: `exclude` (glob
+  patterns, matched against both the full path and basename, for
+  vendored code, migrations, etc. that a team doesn't want audited at
+  all) and `exit_zero` (a persistent, per-project default instead of
+  having to remember `--exit-zero` on every invocation — an explicit
+  CLI flag still wins if passed). Searches upward from the scan
+  target through parent directories to the filesystem root, same
+  convention as `pytest.ini`/`.flake8`/etc. Entirely optional — no
+  config file changes behavior at all. Tested against synthetic
+  `tmp_path` fixtures (see "not verified yet" below for the one real
+  honesty gap this has: not yet exercised against a real project's
+  actual `pyproject.toml`).
 
 ## 🐛 Fixed since the last pass
 
@@ -233,26 +256,132 @@ are what make it worth adopting over "just read the Bandit output by eye":
   and
   [`test_cli_does_not_merge_same_line_siblings`](./tests/test_cli.py).
 
+## ✅ Resolved since the last pass
+
+Four items that were open questions as of the previous revision of
+this file. Each is closed out here with the actual evidence, not just
+marked done.
+
+- **Run against Bandit's own [`examples/`](https://github.com/PyCQA/bandit/tree/main/examples)
+  fixture corpus (93 files, real upstream test fixtures, not
+  hand-written).** This immediately found a real bug, not a clean
+  pass: `run_bandit_json` crashed with
+  `json.decoder.JSONDecodeError: Expecting value: line 1 column 1`.
+  Cause: Bandit 1.9.x prints a `Working... ━━━ 100% 0:00:07` progress
+  indicator onto **stdout**, ahead of the JSON, once a recursive scan
+  is slow enough (confirmed it's duration-gated, not a fixed file-count
+  threshold — a synthetic directory of 60 trivial one-line files did
+  *not* trigger it, because the scan finished too fast for Bandit's
+  own progress-bar library to ever render a frame). Fixed by passing
+  `-q`/`--quiet` to the `bandit` subprocess — confirmed separately that
+  `-q` still emits full JSON on a zero-issue clean scan, it only
+  suppresses the extra chrome. After the fix: exit 0, **597 clean
+  findings, 0 ineffective, 0 ambiguous** across the whole corpus — a
+  meaningful result on its own (no false positives from this tool's
+  own logic against real, independently-written fixtures), and a
+  second real bug found in the same run (next item). Regression test:
+  [`test_run_bandit_json_passes_quiet_flag`](./tests/test_cli.py).
+
+- **What happens when Bandit reports a scan error for a file**
+  (syntax error, unreadable source). The same `examples/` run
+  surfaced this too: 3 of the 93 files (`new_candidates-none.py`,
+  `nonsense.py`, `nonsense2.py`) are deliberately-invalid Python that
+  Bandit itself can't parse, and `audit_results`/`filter_results`
+  only ever looked at `report["results"]`, silently saying nothing
+  about them. Fixed by reading `report["errors"]` and printing each
+  as an explicit `nosec-audit: warning: bandit could not parse
+  <file> (<reason>)` to stderr, plus a one-line count in the text
+  summary. Also hardened `_read_source` (used by both
+  `audit_results` and `filter_results`) to catch `OSError`/
+  `UnicodeDecodeError` and degrade a single finding to "unaudited"
+  with a warning, instead of crashing the entire run. Regression
+  tests: [`test_cli_surfaces_bandit_scan_errors_without_crashing`](./tests/test_cli.py),
+  [`test_audit_results_handles_unreadable_source_without_crashing`](./tests/test_cli.py).
+
+- **Run against a real, large open-source codebase.**
+  [`saltstack/salt`](https://github.com/saltstack/salt) (shallow
+  clone). First checked candidates rather than assuming: a full
+  clone of `ansible/ansible` (1,865 `.py` files) had **zero** `# nosec`
+  usage anywhere and was rejected as a test target for that reason —
+  wrong codebase for what this tool is meant to find. Salt's core
+  `salt/` package (997 files, 21 MB) has **14 files with genuine,
+  pre-existing `# nosec` usage**. Scanning the full ~3,300-file repo
+  (including `tests/`, `templates/`, docs) was also attempted but
+  killed after exceeding this sandbox's time budget without
+  finishing — the `salt/` core package alone is still a large,
+  real, independently-written codebase and was used instead.
+
+  Result: **exit 0, 638 clean findings, 0 ineffective, 0 ambiguous**,
+  0 scan errors. 9 of the 14 nosec-using files actually surfaced
+  findings that required checking a nearby nosec (confirmed by
+  cross-referencing the output against `grep -rl "# nosec"` directly,
+  not assumed) — so this wasn't a vacuous "no nosecs were near any
+  finding" result. On this one real codebase, `ambiguous_nosec` was
+  rare to the point of not occurring at all; that's one data point
+  for the open question in this file's own "not verified yet" list
+  about whether it's rare or noisy in practice, not a general claim —
+  a single codebase's nosec-authoring style doesn't generalize on
+  its own.
+
+  This run also surfaced a third real bug, found by timing it, not
+  by inspection: see the next entry.
+
+- **Performance at scale — found a real, measurable bug, not just an
+  "unmeasured" gap.** `is_suppressed` and `analyze` both called
+  `ast.parse(source)` fresh on **every single finding**, even though
+  `cli.py` already caches the raw source text per file — so a file
+  with many findings (unremarkable in a large codebase) paid the
+  full parse cost once per finding instead of once per file. Isolated
+  and measured directly against the real Salt run above (638
+  findings across 204 distinct files-with-findings, with Bandit's
+  own subprocess scan time — about 27.5s, untouched by this fix —
+  factored out): **25.3s → 10.5s**, roughly **2.4x**, after adding an
+  `lru_cache` around `ast.parse` + `_attach_parents`, keyed on the
+  exact source string. Confirmed safe to cache and reuse the same
+  tree object across findings: nothing downstream mutates it after
+  `_attach_parents` runs. First tried a 128-entry cap, then measured
+  that 204 distinct files-with-findings exceeded it (`cache_info()`
+  showed exactly 204 misses against the file count, confirming
+  eviction, not just first-touch misses) — switched to unbounded,
+  matching `cli.py`'s own per-file source-text cache, which was
+  already unbounded for a run's lifetime regardless. See
+  [`_parse_and_attach_parents`](./nosec_audit/resolver.py) for the
+  full before/after numbers in context.
+
+- **The "unverified GitHub fork cross-reference."** Re-investigated
+  with two separate targeted web searches
+  (`PyCQA bandit issue 1033 nosec vishnudathk fork` and
+  `"vishnudathk" bandit nosec fork github`). Neither turned up any
+  trace of a commit, comment, or fork by that username anywhere
+  connected to [`PyCQA/bandit#1033`](https://github.com/PyCQA/bandit/issues/1033) —
+  only the actual issue thread, opened June 16, 2023 by `pawin35`,
+  with no comments from a "vishnudathk"-named account. **Retracted,
+  not confirmed.** The original caution (flag rather than present as
+  fact) was the right call; this is the resolution of that flag, not
+  a correction of it.
+
 ## ❓ Not verified yet
 
 (Environment/version gaps are named above. These are correctness
 gaps in the logic itself, independent of what it's run on.)
 
-- **Not fuzzed or run against Bandit's own
-  [`examples/`](https://github.com/PyCQA/bandit/tree/main/examples)
-  fixture corpus**, which would likely surface shapes the hand-written
-  fixtures here don't (comprehensions, decorators, multi-target
-  assignment, f-strings, nested comprehensions).
+- **Config file support (`[tool.nosec-audit]` in `pyproject.toml`)
+  is new this pass and only unit/integration-tested against
+  synthetic `tmp_path` fixtures** (`exclude` glob patterns, `exit_zero`),
+  not yet exercised on a real project's actual pyproject.toml in CI.
+  The upward-search logic (walk parent directories until one is
+  found, or the filesystem root) is tested for the 2-level-nested
+  case; an arbitrarily deep real project layout isn't.
 
-- **What happens when Bandit reports a scan error for a file**
-  (syntax error, unreadable/non-UTF-8 source) rather than a clean
-  result. `audit_results`/`filter_results` only look at
-  `report["results"]`; `Path(fname).read_text()` isn't guarded against
-  failing on a file Bandit itself couldn't fully parse.
+- **SARIF output does not yet surface Bandit scan errors or
+  nosec-audit's own config (`exclude`/`exit_zero`)** — `to_sarif`
+  only ever covers `results`, not `errors` or run configuration.
+  Text and JSON output both do surface scan errors (as of this
+  pass); SARIF's `invocations[].toolExecutionNotifications` field
+  would be the natural place for this but hasn't been added.
 
-- **The unverified GitHub fork cross-reference** found while reading
-  the live [`PyCQA/bandit#1033`](https://github.com/PyCQA/bandit/issues/1033)
-  thread (a "vishnudathks fork" commit claiming to fix the same class of
-  bug). Multiple targeted searches failed to independently corroborate
-  it. Flagged rather than presented as fact — resolve before posting
-  anything further to that issue.
+- **Fuzzing beyond Bandit's own `examples/` corpus and one real
+  codebase.** Property-based testing (e.g. Hypothesis generating
+  arbitrary valid Python with randomly-placed nosec comments) could
+  still surface shapes neither of those two real-world sources
+  happened to contain.

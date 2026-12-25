@@ -29,10 +29,16 @@ output, which is why it works today without any upstream change.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib  # type: ignore[no-redef]
 
 from nosec_audit.resolver import Advisory, analyze, is_suppressed
 from nosec_audit.sarif import to_sarif
@@ -40,7 +46,17 @@ from nosec_audit.sarif import to_sarif
 
 def run_bandit_json(target: str) -> dict:
     proc = subprocess.run(
-        ["bandit", "-f", "json", "-r", target],
+        # -q ("quiet"/"silent") suppresses bandit's own-progress-bar
+        # chrome ("Working... <bar> 100% 0:00:07"), which newer Bandit
+        # versions print to *stdout* ahead of the JSON itself once a
+        # recursive scan crosses an internal file-count threshold.
+        # Without it, json.loads(proc.stdout) fails with
+        # "Expecting value: line 1 column 1" on any sufficiently large
+        # directory -- confirmed against Bandit's own examples/ corpus
+        # (93 files), not just a theoretical concern. -q does not
+        # suppress the JSON itself, on a clean scan or otherwise: it
+        # only means "no *extra chrome* unless bandit itself errors".
+        ["bandit", "-f", "json", "-q", "-r", target],
         capture_output=True,
         text=True,
     )
@@ -49,6 +65,64 @@ def run_bandit_json(target: str) -> dict:
         print(proc.stderr, file=sys.stderr)
         raise RuntimeError("bandit produced no output")
     return json.loads(proc.stdout)
+
+
+def load_config(target: str) -> dict:
+    """Look for a `[tool.nosec-audit]` table in the nearest
+    pyproject.toml, searching upward from `target` (file or
+    directory) to the filesystem root. Returns {} if none exists or
+    it has no such table -- config is entirely optional.
+
+    Recognized keys:
+      - exclude: list[str] of glob patterns (matched against both the
+        full reported path and its basename) to drop from the audit
+        entirely, e.g. ["vendor/*", "*/migrations/*"].
+      - exit_zero: bool, equivalent to always passing --exit-zero.
+        An explicit --exit-zero on the command line still wins either
+        way; this only changes the default.
+    """
+    start = Path(target).resolve()
+    directory = start if start.is_dir() else start.parent
+    for candidate_dir in (directory, *directory.parents):
+        candidate = candidate_dir / "pyproject.toml"
+        if candidate.is_file():
+            try:
+                data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                return {}
+            return data.get("tool", {}).get("nosec-audit", {})
+    return {}
+
+
+def _is_excluded(filename: str, patterns: list[str]) -> bool:
+    normalized = filename.replace("\\", "/")
+    basename = Path(normalized).name
+    return any(
+        fnmatch.fnmatch(normalized, pattern) or fnmatch.fnmatch(basename, pattern)
+        for pattern in patterns
+    )
+
+
+def _read_source(fname: str, cache: dict[str, str | None]) -> str | None:
+    """Read a source file for analysis, returning None (rather than
+    raising) on any failure -- a file Bandit itself could still
+    report findings for in rare edge cases, but that this process
+    can no longer read (deleted/moved mid-run, permissions, or an
+    encoding this reader can't handle) should degrade to "unaudited",
+    not crash the whole run.
+    """
+    if fname not in cache:
+        try:
+            cache[fname] = Path(fname).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(
+                f"nosec-audit: warning: could not read {fname} for audit "
+                f"({exc.__class__.__name__}); its finding(s) are reported "
+                f"unaudited.",
+                file=sys.stderr,
+            )
+            cache[fname] = None
+    return cache[fname]
 
 
 def _group_by_file(results: list[dict]) -> dict[str, list[dict]]:
@@ -69,14 +143,15 @@ def audit_results(report: dict) -> list[tuple[dict, Advisory | None]]:
     """
     results = report.get("results", [])
     by_file = _group_by_file(results)
-    source_cache: dict[str, str] = {}
+    source_cache: dict[str, str | None] = {}
     out = []
 
     for result in results:
         fname = result["filename"]
-        if fname not in source_cache:
-            source_cache[fname] = Path(fname).read_text()
-        source = source_cache[fname]
+        source = _read_source(fname, source_cache)
+        if source is None:
+            out.append((result, None))
+            continue
 
         advisory = analyze(
             source,
@@ -98,15 +173,16 @@ def filter_results(report: dict) -> tuple[list[dict], list[dict]]:
     kept = []
     newly_suppressed = []
 
-    source_cache: dict[str, str] = {}
+    source_cache: dict[str, str | None] = {}
     results = report.get("results", [])
     by_file = _group_by_file(results)
 
     for result in results:
         fname = result["filename"]
-        if fname not in source_cache:
-            source_cache[fname] = Path(fname).read_text()
-        source = source_cache[fname]
+        source = _read_source(fname, source_cache)
+        if source is None:
+            kept.append(result)
+            continue
 
         lineno = result["line_number"]
         test_id = result["test_id"]
@@ -188,7 +264,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     target = positional[0]
 
+    config = load_config(target)
+    exclude_patterns = config.get("exclude", [])
+    config_exit_zero = bool(config.get("exit_zero", False))
+
     report = run_bandit_json(target)
+
+    scan_errors = report.get("errors", [])
+    for err in scan_errors:
+        print(
+            f"nosec-audit: warning: bandit could not parse "
+            f"{err.get('filename', '<unknown>')} ({err.get('reason', 'unknown error')})",
+            file=sys.stderr,
+        )
+
+    if exclude_patterns:
+        report = dict(report)
+        report["results"] = [
+            r
+            for r in report.get("results", [])
+            if not _is_excluded(r["filename"], exclude_patterns)
+        ]
 
     if apply_fix:
         kept, newly_suppressed = filter_results(report)
@@ -263,8 +359,13 @@ def main(argv: list[str] | None = None) -> int:
             f"\nnosec-audit summary: {clean} clean, {len(ineffective)} "
             f"ineffective, {len(ambiguous)} ambiguous."
         )
+        if scan_errors:
+            print(
+                f"{len(scan_errors)} file(s) bandit could not parse "
+                f"(see stderr) -- their findings, if any, are not included above."
+            )
 
-    if exit_zero:
+    if exit_zero or config_exit_zero:
         return 0
     if ambiguous:
         return 2

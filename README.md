@@ -26,6 +26,7 @@
 - [🗂️ Project structure](#️-project-structure)
 - [📦 Installation](#-installation)
 - [🚀 Usage](#-usage)
+  - [⚙️ Config file](#️-config-file-optional)
 - [🧵 Output modes](#-output-modes)
 - [🚦 Exit codes](#-exit-codes)
 - [🤖 CI integration](#-ci-integration)
@@ -77,16 +78,21 @@ its own premise rather than assume the gap was real or unsolved:
 | Does Bandit's own `end_lineno` fix (upstream #821/#915) already cover this? | Ran real Bandit 1.9.5-dev and 1.9.4 against a constructed fixture | No — it only fixed a node's *own* multi-line span, not a short sub-expression nested inside a longer statement |
 | Is there a zero-tooling manual fix? | Tried moving the nosec, then adding `# nosec B311` directly on the flagged line | Yes — a one-line fix exists once you know to look. **This is why the tool's primary mode is *audit*, not silent auto-patch.** |
 | Could "fixing" this blindly make things worse? | Built an adversarial fixture (`fixtures/blast_radius_control.py`) with two unrelated findings sharing one statement | Yes — naively widening a nosec's scope to the whole statement can silently suppress an unrelated, unreviewed finding too |
-| Had anyone already solved this? | Searched and read the live GitHub issue thread, found an unverified fork reference | Inconclusive — documented as an open item rather than assumed either way (see [`DECISIONS.md`](./DECISIONS.md)) |
+| Had anyone already solved this? | Searched and read the live GitHub issue thread, found an unverified fork reference | **Resolved: retracted.** Two separate targeted searches found no trace of that fork anywhere connected to the issue — only the real thread, with no such comment |
 
-That process also caught two of its **own** bugs mid-build, by
-deliberately stress-testing rather than trusting the first passing test
-run:
+That process also caught **six** of its **own** bugs along the way
+(three during initial development, three more while deliberately
+running the tool against real code it hadn't seen before), by
+stress-testing rather than trusting the first passing test run:
 
 | # | Bug | How it was found | Fix |
 |---|---|---|---|
 | 1 | `find_node_at_line` matched only on line number, so `ast.walk()` could return *any* node type sharing that line — not even necessarily a `Call` | Constructed `y = (f(1), g(` ... `2,` ... `))` and confirmed the function returned an `ast.Name`, not either `Call` | Match on `(lineno, col_offset)` — a field Bandit's JSON always provides — preferring `Call`/`Import`/`ImportFrom` |
 | 2 | The blast-radius conflict check excluded a sibling finding whenever its line fell inside the current finding's own range — which, for two findings **sharing the same line**, excluded the sibling entirely | Built `fixtures/same_line_two_nodes.py`: two single-line calls on one physical line; both were misclassified `ineffective_nosec` | Dropped the incorrect "exclude lines in my own range" filter — the caller already excludes the current finding by identity, which is the correct exclusion |
+| 3 | `run_bandit_json` crashed (`JSONDecodeError`) on any sufficiently slow recursive scan | Running against Bandit's own 93-file `examples/` corpus — Bandit 1.9.x prints a progress bar onto stdout ahead of the JSON once a scan is slow enough | Pass `-q`/`--quiet` to the `bandit` subprocess |
+| 4 | Bandit scan errors (files it can't parse) were silently dropped from output entirely | Same `examples/` run — 3 of the 93 fixtures are deliberately invalid Python | Surface `report["errors"]` as explicit warnings instead of ignoring them |
+| 5 | An unreadable source file would crash the whole run, not just that one finding | Code review while fixing #4 | Guard `_read_source` against `OSError`/`UnicodeDecodeError`, degrade to "unaudited" with a warning |
+| 6 | `analyze`/`is_suppressed` re-parsed a file's full AST from scratch for **every single finding**, even in the same file | Timing a real run against [`saltstack/salt`](https://github.com/saltstack/salt)'s core package (638 findings, 204 distinct files) | `lru_cache` the parse step, keyed on source text — 25.3s → 10.5s, ~2.4x, on that exact run |
 
 Full narrative, including a first *false-positive* verification (a Bandit
 version test that silently ran the wrong binary due to `PATH` resolution,
@@ -274,6 +280,21 @@ nosec-audit --apply-fix path/to/project   # narrower: silently drops only
 | `--format {text,json,sarif}` | Output format for audit mode. Default `text`. |
 | `--exit-zero` | Always exit `0`, regardless of findings — for a non-blocking CI report. |
 
+### ⚙️ Config file (optional)
+
+Add a `[tool.nosec-audit]` table to your project's `pyproject.toml` —
+`nosec-audit` searches upward from the scan target through parent
+directories (same convention as `pytest`/`flake8`) and finds it
+automatically. No config file at all means the defaults above.
+
+```toml
+[tool.nosec-audit]
+exclude = ["vendor/*", "*/migrations/*"]   # glob patterns, skipped entirely
+exit_zero = true                            # persistent default; an explicit
+                                             # --exit-zero on the command line
+                                             # still wins either way
+```
+
 ## 🧵 Output modes
 
 <table>
@@ -344,7 +365,7 @@ self-scan job.
 | Bandit | ✅ 1.7.5 (floor), 1.9.4 (latest stable), 1.9.5-dev | ⚠️ ~18 releases strictly between 1.7.5 and 1.9.4 |
 | OS | ✅ Linux, ✅ Windows (`win32`, editable install via `pip install -e .`, 26/26 passing) | ⚠️ macOS |
 | Packaging | ✅ Published to PyPI (`pip install nosec-audit`), `twine check` passes on both wheel and sdist | ⚠️ Not yet installed fresh from PyPI on Windows/macOS |
-| Real-world code | ✅ Self-scan (own `nosec_audit/` source) | ⚠️ No large third-party codebase yet |
+| Real-world code | ✅ Self-scan (own source); ✅ Bandit's own 93-file `examples/` corpus (597 clean, 0 false positives); ✅ [`saltstack/salt`](https://github.com/saltstack/salt) core package, 997 files, 14 with real `# nosec` usage (638 clean findings, 0 ineffective, 0 ambiguous) | ⚠️ No codebase larger than ~1,000 files yet |
 | Test count | ✅ 26/26 passing, end-to-end against the real `bandit` binary, on both Linux and Windows | — |
 
 Full detail, including a verification attempt that gave a **false
@@ -357,10 +378,11 @@ positive** and how it was caught, is in
 - [x] Two self-found bugs fixed with regression tests
 - [x] SARIF / JSON output, gate-able exit codes
 - [x] CI matrix + self-scan
-- [ ] Run against Bandit's own [`examples/`](https://github.com/PyCQA/bandit/tree/main/examples) fixture corpus
-- [ ] Config file support (`pyproject.toml [tool.nosec-audit]`)
-- [ ] Run against a real, large open-source codebase
-- [ ] Resolve the unverified fork cross-reference on [`PyCQA/bandit#1033`](https://github.com/PyCQA/bandit/issues/1033)
+- [x] Published to [PyPI](https://pypi.org/project/nosec-audit/) (`pip install nosec-audit`)
+- [x] Run against Bandit's own [`examples/`](https://github.com/PyCQA/bandit/tree/main/examples) fixture corpus — found and fixed 2 more real bugs (progress-bar stdout crash, unhandled scan errors); 597 clean, 0 false positives across all 93 files
+- [x] Config file support (`pyproject.toml [tool.nosec-audit]`) — `exclude` globs and a persistent `exit_zero` default
+- [x] Run against a real, large open-source codebase — [`saltstack/salt`](https://github.com/saltstack/salt)'s core package (997 files, 14 with genuine `# nosec` usage): 638 clean findings, 0 ineffective, 0 ambiguous; also found and fixed a real performance bug (25.3s → 10.5s via AST-parse caching)
+- [x] Resolve the unverified fork cross-reference on [`PyCQA/bandit#1033`](https://github.com/PyCQA/bandit/issues/1033) — retracted; two targeted searches found no trace of it
 
 ## ⚠️ Known limitations
 

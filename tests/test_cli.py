@@ -9,7 +9,14 @@ actual Bandit CLI rather than our model of it.
 import json
 from pathlib import Path
 
-from nosec_audit.cli import audit_results, filter_results, main, run_bandit_json
+from nosec_audit.cli import (
+    _is_excluded,
+    audit_results,
+    filter_results,
+    load_config,
+    main,
+    run_bandit_json,
+)
 from nosec_audit.sarif import to_sarif
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -224,3 +231,115 @@ def test_cli_format_sarif_is_valid_json(capsys):
 
 def test_cli_unknown_format_is_rejected():
     assert main(["--format", "yaml", str(FIXTURES / "single_line_ok.py")]) == 2
+
+
+def test_run_bandit_json_passes_quiet_flag(monkeypatch):
+    """Regression test for a real bug found by running nosec-audit
+    against Bandit's own examples/ corpus (93 files): on a scan slow
+    enough, Bandit 1.9.x prints a "Working... <bar> 100% ..." progress
+    indicator onto *stdout*, ahead of the JSON, and
+    json.loads(proc.stdout) then fails with "Expecting value: line 1
+    column 1". The fix is passing -q, which suppresses that chrome
+    without suppressing the JSON itself (confirmed separately: a
+    clean, zero-issue scan with -q still emits full JSON). This test
+    only checks the fix is actually wired in -- that -q is part of
+    the invoked command -- since reliably reproducing the real
+    progress bar needs a slow-enough scan to not be worth it as a
+    fast unit test.
+    """
+    captured = {}
+
+    class FakeCompletedProcess:
+        stdout = '{"errors": [], "results": []}'
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeCompletedProcess()
+
+    monkeypatch.setattr("nosec_audit.cli.subprocess.run", fake_run)
+    run_bandit_json(str(FIXTURES))
+    assert "-q" in captured["cmd"]
+
+
+def test_is_excluded_matches_glob_patterns():
+    assert _is_excluded("vendor/thirdparty/x.py", ["vendor/*"])
+    assert _is_excluded("/abs/path/migrations/0001.py", ["*/migrations/*"])
+    assert _is_excluded("anything/skip_me.py", ["skip_me.py"])
+    assert not _is_excluded("src/keep_me.py", ["vendor/*", "*/migrations/*"])
+
+
+def test_load_config_finds_pyproject_searching_upward(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.nosec-audit]\n"
+        'exclude = ["*/skip_me.py"]\n'
+        "exit_zero = true\n"
+    )
+    nested = tmp_path / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    target_file = nested / "file.py"  # need not exist for load_config
+
+    config = load_config(str(target_file))
+    assert config["exclude"] == ["*/skip_me.py"]
+    assert config["exit_zero"] is True
+
+
+def test_load_config_returns_empty_without_tool_section(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
+    assert load_config(str(tmp_path / "file.py")) == {}
+
+
+def test_cli_exclude_config_drops_matching_findings(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nosec-audit]\nexclude = ["*/skip_me.py"]\n'
+    )
+    flagged = tmp_path / "skip_me.py"
+    flagged.write_text(
+        "import subprocess\n"
+        "subprocess.Popen('ls', shell=True)  # real B602 finding\n"
+    )
+
+    rc = main([str(tmp_path)])
+    assert rc == 0  # the only finding was excluded, nothing left to flag
+
+
+def test_cli_exit_zero_config_overrides_default_severity(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.nosec-audit]\nexit_zero = true\n"
+    )
+    target = tmp_path / "same_line_two_nodes.py"
+    target.write_text((FIXTURES / "same_line_two_nodes.py").read_text())
+
+    rc = main([str(target)])
+    assert rc == 0  # would be 2 (ambiguous) without exit_zero from config
+
+
+def test_audit_results_handles_unreadable_source_without_crashing(capsys):
+    fake_report = {
+        "results": [
+            {
+                "filename": "/this/file/does/not/exist.py",
+                "line_number": 1,
+                "test_id": "B101",
+                "test_name": "assert_used",
+                "issue_text": "irrelevant for this test",
+                "col_offset": 0,
+            }
+        ]
+    }
+    out = audit_results(fake_report)
+    assert len(out) == 1
+    result, advisory = out[0]
+    assert advisory is None
+    assert "could not read" in capsys.readouterr().err
+
+
+def test_cli_surfaces_bandit_scan_errors_without_crashing(tmp_path, capsys):
+    bad_file = tmp_path / "broken.py"
+    bad_file.write_text("def f(:\n")  # deliberate syntax error
+
+    rc = main([str(tmp_path)])
+    assert rc == 0  # no valid findings; the syntax error is a warning, not a crash
+    err = capsys.readouterr().err
+    assert "could not parse" in err
+    assert "broken.py" in err
