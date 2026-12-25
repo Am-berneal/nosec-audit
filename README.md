@@ -123,29 +123,9 @@ Bandit got wrong into one of two advisories:
 
 ## ⚙️ How it works
 
-```
-                 ┌─────────────────────┐
-  target path →  │   bandit -f json    │   (real Bandit subprocess,
-                 └──────────┬──────────┘    never patched)
-                            │ JSON findings
-                            ▼
-                 ┌─────────────────────┐
-                 │  nosec_audit/cli.py │   groups findings by file,
-                 │  (orchestration)    │   extracts line_number + col_offset
-                 └──────────┬──────────┘
-                            │
-                            ▼
-                 ┌─────────────────────┐
-                 │nosec_audit/resolver │   pure AST/tokenize logic, no I/O:
-                 │.py (analyze /       │   find_node_at_line → own statement
-                 │ is_suppressed)      │   → sole-flagged-node safety gate
-                 └──────────┬──────────┘
-                            │ Advisory | None, per finding
-                            ▼
-              ┌───────────────────────────┐
-              │ text · json · sarif output │
-              └───────────────────────────┘
-```
+<p align="center">
+  <img src="assets/how-it-works.png" alt="nosec-audit architecture: target path → bandit -f json → cli.py orchestration → resolver.py analysis → text/json/sarif output" width="800">
+</p>
 
 - **[`resolver.py`](./nosec_audit/resolver.py)** — pure AST/tokenize
   logic, no I/O. Parses the source, locates the exact flagged node via
@@ -158,9 +138,27 @@ Bandit got wrong into one of two advisories:
 
 ## 📦 Installation
 
+**From source (recommended until this is published to PyPI):**
+
 ```bash
-pip install -e .          # from a local clone, until this is published to PyPI
+git clone https://github.com/Am-berneal/nosec-audit.git
+cd nosec-audit
+pip install -e .
 ```
+
+**Directly from GitHub, no clone needed:**
+
+```bash
+pip install git+https://github.com/Am-berneal/nosec-audit.git
+```
+
+**From PyPI** (once published — not yet available):
+
+```bash
+pip install nosec-audit
+```
+
+Either way, this installs the `nosec-audit` command on your `PATH`.
 
 ## 🚀 Usage
 
@@ -301,7 +299,27 @@ pytest tests/ -v
 
 ## 📄 License
 
-[Apache License 2.0](./LICENSE).
+This project is licensed under the **[Apache License 2.0](./LICENSE)** —
+a permissive, OSI-approved open-source license also used by
+[Bandit itself](https://github.com/PyCQA/bandit/blob/main/LICENSE),
+which this project builds on top of.
+
+In plain terms:
+
+| You can | You must | You get |
+|---|---|---|
+| ✅ Use it commercially | 📌 Keep the copyright/license notice in copies | 🛡️ An express patent license from every contributor |
+| ✅ Modify it | 📌 State significant changes you made to a file | ⚠️ No warranty — provided "AS IS" |
+| ✅ Distribute it, privately or publicly | 📌 Include a copy of the license with any redistribution | 🚫 No trademark rights to the project name/logo |
+| ✅ Sublicense it as part of a larger work | — | — |
+
+This is a summary for convenience, not a substitute for the license text —
+the [`LICENSE`](./LICENSE) file is the actual legal document and is what
+governs.
+
+**Copyright © 2026 nosec-audit contributors.**
+
+
 
 ## 🔗 References
 
