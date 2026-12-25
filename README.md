@@ -127,14 +127,23 @@ Bandit got wrong into one of two advisories:
   <img src="assets/how-it-works.png" alt="nosec-audit architecture: target path → bandit -f json → cli.py orchestration → resolver.py analysis → text/json/sarif output" width="800">
 </p>
 
-- **[`resolver.py`](./nosec_audit/resolver.py)** — pure AST/tokenize
-  logic, no I/O. Parses the source, locates the exact flagged node via
-  `(lineno, col_offset)`, finds its nearest enclosing statement, and
-  checks whether a nosec on that statement is safe to treat as covering it.
-- **[`cli.py`](./nosec_audit/cli.py)** — orchestration: runs real
-  Bandit, groups findings per file, calls the resolver, formats output.
-- **[`sarif.py`](./nosec_audit/sarif.py)** — translates advisories into
-  SARIF 2.1.0 results.
+Reading the diagram top to bottom — the order each finding actually
+travels through:
+
+1. **Target path.** You point `nosec-audit` at a file or a directory.
+2. **`bandit -f json`** — a real, unmodified Bandit subprocess scans it
+   and returns its usual JSON findings. Bandit's own code is never touched.
+3. **[`cli.py`](./nosec_audit/cli.py) — orchestration.** Groups the
+   findings by file and pulls out each one's `line_number` and
+   `col_offset` from Bandit's JSON.
+4. **[`resolver.py`](./nosec_audit/resolver.py) — `analyze` /
+   `is_suppressed`.** Pure AST/tokenize logic, no I/O: locates the exact
+   flagged node via `(lineno, col_offset)`, finds its nearest enclosing
+   statement, and runs the sole-flagged-node safety gate to decide
+   whether a nearby nosec is safe to treat as covering it.
+5. **Output.** Each finding comes out the other side as `Advisory | None`,
+   rendered as **text** (default), **json**, or, via
+   [`sarif.py`](./nosec_audit/sarif.py), **SARIF 2.1.0**.
 
 ## 📦 Installation
 
