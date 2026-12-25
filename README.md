@@ -19,8 +19,10 @@
 - [🧩 The problem](#-the-problem)
 - [🔍 What this project found](#-what-this-project-found)
 - [🛡️ What nosec-audit does about it](#️-what-nosec-audit-does-about-it)
+- [📺 Quick example](#-quick-example)
 - [✨ What makes it different](#-what-makes-it-different)
 - [⚙️ How it works](#️-how-it-works)
+- [🗂️ Project structure](#️-project-structure)
 - [📦 Installation](#-installation)
 - [🚀 Usage](#-usage)
 - [🧵 Output modes](#-output-modes)
@@ -29,8 +31,10 @@
 - [🧪 Testing & verification matrix](#-testing--verification-matrix)
 - [🗺️ Project status & roadmap](#️-project-status--roadmap)
 - [⚠️ Known limitations](#️-known-limitations)
+- [❓ FAQ](#-faq)
 - [📚 Design notes](#-design-notes)
 - [🤝 Contributing](#-contributing)
+- [🔐 Security](#-security)
 - [📄 License](#-license)
 - [🔗 References](#-references)
 
@@ -98,6 +102,46 @@ Bandit got wrong into one of two advisories:
 | `ineffective_nosec` | 🟡 | A nearby nosec was almost certainly meant for this finding, but structurally can't apply (wrong line span). A one-line fix exists. | Reported as a warning. Never silently changed unless `--apply-fix` is passed. |
 | `ambiguous_nosec` | 🔴 | A nosec could cover this finding **or** an unrelated sibling finding in the same statement — there's no way to tell which from the file alone. | Always reported. **Never silently suppressed, even with `--apply-fix`.** |
 
+## 📺 Quick example
+
+Given [`fixtures/same_line_two_nodes.py`](./fixtures/same_line_two_nodes.py) —
+two independent findings sharing one physical line, one bare nosec:
+
+```python
+import random
+
+def seed_value():
+    return 42
+
+a = seed_value(
+    random.randint(0, 1), random.choice([1, 2]),
+)  # nosec
+```
+
+Running `nosec-audit`:
+
+```text
+$ nosec-audit fixtures/same_line_two_nodes.py
+nosec-audit: 2 finding(s) reported by Bandit.
+
+  - fixtures/same_line_two_nodes.py:9 [B311] blacklist: Standard pseudo-random generators are not suitable for security/cryptographic purposes.
+  - fixtures/same_line_two_nodes.py:9 [B311] blacklist: Standard pseudo-random generators are not suitable for security/cryptographic purposes.
+
+2 ambiguous nosec(s) -- needs a human:
+
+  - fixtures/same_line_two_nodes.py:10 has a `# nosec` that could cover the B311 finding on line 9, but also shares its enclosing statement with other finding(s) on line(s) 9. There's no way to tell from the file alone which one it was meant for -- add a specific test id to the nosec, or split the statement.
+  - fixtures/same_line_two_nodes.py:10 has a `# nosec` that could cover the B311 finding on line 9, but also shares its enclosing statement with other finding(s) on line(s) 9. There's no way to tell from the file alone which one it was meant for -- add a specific test id to the nosec, or split the statement.
+
+nosec-audit summary: 0 clean, 0 ineffective, 2 ambiguous.
+$ echo $?
+2
+```
+
+Bandit alone reports the same two findings, but says nothing about the
+nosec at all — the ambiguity above is entirely `nosec-audit`'s signal, and
+it's exactly why `--apply-fix` refuses to touch either of these two
+findings, even though a bare nosec is sitting right there.
+
 ## ✨ What makes it different
 
 - 📋 **SARIF 2.1.0 output** (`--format sarif`) — reports nosec-audit's
@@ -144,6 +188,29 @@ travels through:
 5. **Output.** Each finding comes out the other side as `Advisory | None`,
    rendered as **text** (default), **json**, or, via
    [`sarif.py`](./nosec_audit/sarif.py), **SARIF 2.1.0**.
+
+## 🗂️ Project structure
+
+```
+nosec-audit/
+├── nosec_audit/
+│   ├── cli.py          # orchestration: runs bandit, formats output
+│   ├── resolver.py      # pure AST/tokenize logic, no I/O
+│   └── sarif.py         # SARIF 2.1.0 translation
+├── tests/
+│   ├── test_cli.py       # end-to-end, against the real bandit binary
+│   └── test_resolver.py  # unit tests on resolver logic directly
+├── fixtures/              # hand-written .py files that exercise real bugs
+├── assets/                # logo + diagrams used in this README
+├── .github/workflows/ci.yml   # Python 3.10-3.13 x Bandit 1.7.5/latest matrix
+├── README.md
+├── DECISIONS.md           # the project's running honesty record
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── SECURITY.md
+├── LICENSE
+└── pyproject.toml
+```
 
 ## 📦 Installation
 
@@ -289,6 +356,37 @@ positive** and how it was caught, is in
 See [`DECISIONS.md`](./DECISIONS.md) for the complete, itemized list —
 nothing here is swept under the rug.
 
+## ❓ FAQ
+
+**Why not just fix this in Bandit itself?**
+Bandit's own `end_lineno` fix already covers a node's own multi-line
+span. The remaining gap — a short sub-expression nested inside a longer
+statement — is narrower and the fix (audit, don't silently re-suppress)
+is a design choice that didn't need to live upstream to be useful today.
+An issue comment on [`PyCQA/bandit#1033`](https://github.com/PyCQA/bandit/issues/1033)
+is still the long-term goal; see the [roadmap](#️-project-status--roadmap).
+
+**Does this replace Bandit?**
+No. `nosec-audit` always runs real Bandit as a subprocess and never
+changes what Bandit itself reports — it only adds advisories about the
+nosec comments sitting on top of Bandit's findings.
+
+**Is it safe to turn on as a hard CI gate immediately?**
+Start with `--exit-zero` and `--format sarif` uploaded as a report. Once
+you've seen how noisy `ambiguous_nosec` is on your own codebase (this
+hasn't yet been run against a large real-world repo — see
+[limitations](#️-known-limitations)), drop `--exit-zero` to gate on it.
+
+**What's the difference between the two advisory kinds, in one sentence?**
+`ineffective_nosec` means "this nosec does nothing, here's the one-line
+fix"; `ambiguous_nosec` means "this nosec might be doing something, but
+nobody — not Bandit, not this tool, not you reading the diff — can tell
+what, so we're refusing to guess."
+
+**Why Apache-2.0?**
+To match [Bandit's own license](https://github.com/PyCQA/bandit/blob/main/LICENSE),
+since this project is explicitly a companion to it.
+
 ## 📚 Design notes
 
 [`DECISIONS.md`](./DECISIONS.md) is the project's running honesty record:
@@ -298,13 +396,15 @@ reconstruct it from the diff.
 
 ## 🤝 Contributing
 
-Issues and PRs welcome once this repository is public. Before opening
-one, please run:
+Issues and PRs are welcome. See [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+for how to set up a dev environment, run the test suite, and what a good
+PR looks like for this project.
 
-```bash
-pip install -e . pytest
-pytest tests/ -v
-```
+## 🔐 Security
+
+This is a security tool, so its own security matters. See
+[`SECURITY.md`](./SECURITY.md) for how to privately report a
+vulnerability rather than opening a public issue.
 
 ## 📄 License
 
@@ -328,10 +428,9 @@ governs.
 
 **Copyright © 2026 nosec-audit contributors.**
 
-
-
 ## 🔗 References
 
+- [`CHANGELOG.md`](./CHANGELOG.md) — notable changes, release by release
 - [Bandit — the upstream scanner this project audits](https://github.com/PyCQA/bandit)
 - [`PyCQA/bandit#1033` — the open issue this project investigates](https://github.com/PyCQA/bandit/issues/1033)
 - [SARIF 2.1.0 specification](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)

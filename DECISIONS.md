@@ -3,7 +3,16 @@
 This file exists so a reviewer doesn't have to reconstruct the judgment
 calls from the diff. It's deliberately honest about what's load-bearing
 versus untested. See [`README.md`](./README.md) for the project overview
-and usage.
+and usage, [`CHANGELOG.md`](./CHANGELOG.md) for release history, and
+[`CONTRIBUTING.md`](./CONTRIBUTING.md) for what a good PR looks like here.
+
+**Contents:** [Bugs found and fixed](#-at-a-glance-bugs-found-and-fixed) ·
+[What this is](#-what-this-is) ·
+[Decisions worth reviewing](#-decisions-worth-reviewing) ·
+[Environment & version assumptions](#-environment-and-version-assumptions) ·
+[Differentiating features](#-differentiating-features-added-this-pass) ·
+[Fixed since last pass](#-fixed-since-the-last-pass) ·
+[Not verified yet](#-not-verified-yet)
 
 ## 📋 At a glance: bugs found and fixed
 
