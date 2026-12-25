@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        bandit-version: ["1.7.5", ""]  # "" = latest from PyPI
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install (latest Bandit)
+        if: matrix.bandit-version == ''
+        run: pip install -e . pytest
+
+      - name: Install (pinned Bandit)
+        if: matrix.bandit-version != ''
+        run: pip install -e . pytest "bandit==${{ matrix.bandit-version }}"
+
+      - name: Show Bandit version actually resolved on PATH
+        run: bandit --version
+
+      - run: pytest tests/ -v
+
+  self-scan:
+    # Dogfooding: run nosec-audit on its own source as a smoke test that
+    # the CLI itself doesn't crash on a real, slightly-larger target.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Audit nosec_audit/ itself (never fails the build -- informational)
+        run: nosec-audit --exit-zero --format sarif nosec_audit/ > nosec-audit-results.sarif
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nosec-audit-sarif
+          path: nosec-audit-results.sarif
